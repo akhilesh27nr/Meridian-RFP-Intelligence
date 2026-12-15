@@ -1,0 +1,83 @@
+name: Meridian RFP Intelligence CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Typecheck, Automated Tests, Build & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Run automated unit, security & self-hosted integration tests
+        run: npm test
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Production server startup smoke check
+        run: |
+          PORT=3110 NODE_ENV=production MERIDIAN_RUNTIME_PROFILE=aistudio_preview MERIDIAN_REQUIRE_DATABASE=false node server.ts &
+          SERVER_PID=$!
+          trap 'kill -TERM "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3110/api/health/live >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:3110/api/health/live
+          curl -fsS http://127.0.0.1:3110/api/config/public
+          curl -fsSI http://127.0.0.1:3110/ | head -n 5
+
+      - name: Verify container image builds cleanly
+        run: docker build -f deploy/app.dockerfile -t meridian-rfp-ci:test .
+
+  postgres-rls:
+    name: PostgreSQL 16 pgvector Migrations (001-003) & RLS Isolation Verification
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: meridian_rfp
+          POSTGRES_USER: meridian_admin
+          POSTGRES_PASSWORD: ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U meridian_admin -d meridian_rfp"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Apply 001, 002 & 003 migrations and run RLS + immutability verification suite
+        env:
+          PGPASSWORD: ci_postgres_password
+        run: |
+          psql -h 127.0.0.1 -U meridian_admin -d meridian_rfp -v ON_ERROR_STOP=1 -f db/migrations/001_initial_schema.sql
+          psql -h 127.0.0.1 -U meridian_admin -d meridian_rfp -v ON_ERROR_STOP=1 -f db/migrations/002_rls_and_enterprise_hardening.sql
+          psql -h 127.0.0.1 -U meridian_admin -d meridian_rfp -v ON_ERROR_STOP=1 -f db/migrations/003_self_hosted_auth_jobs_and_768_embeddings.sql
+          psql -h 127.0.0.1 -U meridian_admin -d meridian_rfp -v ON_ERROR_STOP=1 -f db/tests/verify_rls_and_immutability.sql

@@ -1,0 +1,59 @@
+{
+  "name": "meridian-rfp-intelligence",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "worker": "node worker.ts",
+    "worker:dev": "tsx worker.ts",
+    "bootstrap:admin": "tsx scripts/bootstrapAdmin.ts",
+    "db:migrate:sql": "tsx scripts/migrate.ts",
+    "loadtest:local": "tsx scripts/loadTestLocal.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "node -e \"const fs=require('node:fs');['dist','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
+    "lint": "tsc --noEmit",
+    "test": "node scripts/runTests.mjs",
+    "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
+    "db:migrate": "drizzle-kit migrate --config=drizzle.config.ts"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/multer": "^2.3.0",
+    "@types/pg": "^8.23.1",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "drizzle-kit": "^0.31.11",
+    "drizzle-orm": "^0.45.4",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.5",
+    "jose": "^6.3.0",
+    "lucide-react": "^0.546.0",
+    "mammoth": "^1.13.1",
+    "motion": "^12.23.24",
+    "multer": "^2.5.0",
+    "pg": "^8.23.1",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "unpdf": "^2.2.3",
+    "vite": "^8.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.27.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "@types/express": "^4.17.21"
+  }
+}

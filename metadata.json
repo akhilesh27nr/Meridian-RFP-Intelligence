@@ -1,0 +1,8 @@
+{
+  "name": "Meridian RFP Intelligence",
+  "description": "Enterprise AI-powered RFP analysis, structured requirement extraction, and versioned knowledge base platform with compliance governance controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,21 @@
+# Dependencies & build output
+node_modules
+dist
+.git
+.github
+.aistudio
+
+# Local secrets & environment files
+.env
+.env.*
+!.env.example
+
+# Tests, docs & local artifacts
+*.test.ts
+db/tests
+docs
+public/assets/aistudio
+coverage
+*.log
+*.dump
+*.sha256

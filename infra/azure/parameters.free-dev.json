@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "deploymentProfile": {
+      "value": "free_dev"
+    },
+    "appName": {
+      "value": "meridian-rfp"
+    },
+    "containerImage": {
+      "value": "REPLACE_WITH_YOUR_CONTAINER_IMAGE_URI"
+    },
+    "pgAdminLogin": {
+      "value": "meridian_admin"
+    },
+    "pgRuntimeLogin": {
+      "value": "meridian_app"
+    },
+    "aiProvider": {
+      "value": "gemini"
+    },
+    "authProvider": {
+      "value": "firebase"
+    },
+    "parserProvider": {
+      "value": "local"
+    },
+    "azureOpenAiDeployment": {
+      "value": "gpt-4o"
+    },
+    "azureOpenAiEmbeddingDeployment": {
+      "value": "text-embedding-3-large"
+    }
+  }
+}
