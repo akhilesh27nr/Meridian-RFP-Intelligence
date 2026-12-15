@@ -1,5 +1,7 @@
 # Meridian RFP Intelligence — Production Readiness & Verification Report
 
+> **Historical Milestone Snapshot**: Some references below (such as `bun`, `npm run check:rules`, `firestore.rules`, or earlier test counts) reflect pre-consolidation iterations. For the current verified test suite (25 automated tests via `npm test`), exact environment variables, and live verification status, see [docs/TESTING.md](../TESTING.md), [docs/SECURITY.md](../SECURITY.md), and [docs/DEPLOYMENT.md](../DEPLOYMENT.md).
+
 **Date**: 2026-12-14  
 **Scope**: Complete execution of `Meridian_Real_World_Optimization_Prompt_Pack.md` (Phases A–I, Prompts 00–46)  
 **Target Architecture**: Self-Hosted Docker Compose (PostgreSQL 16 + `pgvector(768)` + Local Scrypt Auth + Local Ollama AI + Private Filesystem Storage) with Optional Enterprise Azure Landing Zone Adapters (React 19 + TypeScript + Vite + Tailwind CSS v4 frontend; Node.js 22 + TypeScript + Express backend; PostgreSQL 16+ with `pgvector` + `FORCE ROW LEVEL SECURITY` via Drizzle ORM; optional Microsoft Entra ID, Azure OpenAI, Azure Document Intelligence, Azure Blob Storage, and read-only SharePoint Graph sync).

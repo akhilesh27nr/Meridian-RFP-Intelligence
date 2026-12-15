@@ -1,5 +1,7 @@
 # Meridian RFP Intelligence — Zero-Personal-Spending Cloud & Azure Execution Plan
 
+> **Optional Cloud Reference**: Meridian's default deployment is self-hosted Docker Compose + PostgreSQL 16 + local Ollama (see [docs/INSTALLATION.md](../INSTALLATION.md) and [docs/DEPLOYMENT.md](../DEPLOYMENT.md)). This document is preserved as an optional cloud architecture reference and is not required for standard self-hosted operation.
+>
 > **Architecture Preservation Guarantee**: This plan preserves the **exact existing technology stack and cloud-neutral Azure target architecture** (React 19 + TypeScript + Tailwind CSS, Node.js 22 + Express, PostgreSQL 16 + `pgvector` + `FORCE ROW LEVEL SECURITY` via Drizzle ORM, Azure Container Apps, Azure Blob Storage with Managed Identity, Microsoft Entra ID, Azure AI Foundry / Azure OpenAI, Azure Document Intelligence, Azure Key Vault, optional read-only SharePoint Graph sync, and Firebase Auth / Firestore / Gemini dev-sandbox adapters).
 >
 > **Honest Governance Boundary**: Technical security safeguards implemented in code do not independently constitute HIPAA, HITRUST, or SOC 2 compliance certification. Confidential RFPs and real regulated data must NEVER be uploaded to free-tier/sandbox providers.

@@ -1,8 +1,10 @@
 # ADR-002: PostgreSQL 16 + pgvector + FORCE ROW LEVEL SECURITY Data Platform
 
-- **Status**: Accepted (Reconciled with Drizzle ORM & Migration 002)
+- **Status**: Accepted — Superseded in part by Migration 003 (see [docs/DATABASE.md](../DATABASE.md) for current `vector(768)` embeddings, local auth, and `trg_audit_logs_append_only`)
 - **Date**: 2026-12-14
 - **Owner**: Meridian Engineering
+
+> **Note**: This ADR documents the Migration 002 milestone (`vector(256)`). Migration `003_self_hosted_auth_jobs_and_768_embeddings.sql` subsequently upgraded `kb_chunks.embedding` and `hybrid_search_kb_chunks` to `vector(768)` for local Ollama `nomic-embed-text`, and added local `users`/`auth_sessions` and durable `jobs` leasing. The actual PostgreSQL append-only trigger is named `trg_audit_logs_append_only`. Refer to [docs/DATABASE.md](../DATABASE.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) as the current source of truth.
 
 ## Context
 Meridian requires ACID transactions for multi-step ingestion, server-authoritative drafting, optimistic concurrency control, dual sign-off approvals, version snapshots, export artifact manifests, and tamper-evident audit trails, alongside scalable server-side hybrid retrieval (BM25/`tsvector` full-text search combined with `pgvector` cosine similarity via Reciprocal Rank Fusion) across thousands of Knowledge Base chunks without client-side caps.

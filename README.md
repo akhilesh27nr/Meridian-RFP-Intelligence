@@ -1,364 +1,166 @@
 # Meridian RFP Intelligence
 
-**Meridian RFP Intelligence** is a 100% free, open-source, self-hosted Enterprise RFP Intelligence & Response Automation Platform built for enterprise procurement, proposal, compliance, and bid-management teams.
+Meridian RFP Intelligence is a self-hosted enterprise application for structured Request for Proposal (RFP) analysis, Knowledge Base retrieval, citation-backed response drafting, and bid governance. It is designed for procurement, proposal management, compliance, and security teams that want full control over documents, database isolation, and local AI inference without external LLM API lock-in.
 
-It runs entirely on your own hardware using open-source software — **zero paid APIs, zero mandatory cloud subscriptions, zero third-party SaaS accounts, and zero credit cards required.**
+## Product Screenshots
 
----
+Screenshots are not bundled in this repository yet. Recommended views to capture from a running local instance (place under `docs/screenshots/`):
+
+| View | Module | What to Capture |
+|---|---|---|
+| Workspace Overview | `OverviewView` | Active RFP pipeline, verification progress, and governance KPIs |
+| RFP Workbench | `RfpWorkbenchView` | Parsed document sections, extracted requirements, and quality flags |
+| Knowledge Base | `KnowledgeBaseView` | Versioned policies/SOPs, chunk reuse counts, and expiry statuses |
+| Hybrid Search | `HybridSearchView` | Server-side FTS + `pgvector(768)` RRF results with citations |
+| Grounded Drafting & Claim Check | `DraftingReviewView` | Citation-backed response editor, Gap Notices, and claim verification |
+| Approvals & Clarifications | `DraftingReviewView` | Single/dual sign-off state, `lockVersion` revisions, and buyer Q&A |
+| Export Gate & Packaging | `ExportAnalyticsView` | Mechanical export gate status and `.xlsx` / `.md` package download |
+| Governance & Audit Log | `GovernanceView` / `AuditLogView` | RBAC members, hashed one-time invites, policies, and hash-chain verification |
 
 ## Key Features
 
-- **RFP Workbench & Multi-Window Extraction**: Upload PDF, DOCX, TXT, or Markdown RFPs, extract structured mandatory requirements, categorize by department, flag ambiguities/conflicts, and inspect full document coverage without silent truncation.
-- **Grounded Drafting & Dual Sign-Off Review**: Draft requirement responses strictly grounded in active Knowledge Base citations with deterministic second-pass claim verification, gap notices when evidence is missing, stale-source invalidation, optimistic concurrency locking (`lockVersion`), and dual sign-off enforcement for high-risk categories (Security, Compliance, Legal, Clinical).
-- **Mechanical Export Gate & Compliance Packages**: Generate formula-safe Excel (`.xlsx`) Compliance Matrices + Buyer Q&A Clarification sheets and Proposal Narrative packages with SHA-256 export hashes. Exports are mechanically blocked (`HTTP 409`) whenever mandatory requirements lack verified, approved drafts.
-- **Hybrid Knowledge Base Search (`pgvector` + BM25/RRF)**: Combine 768-dimensional local `nomic-embed-text` dense vector search with lexical scoring, active-document filtering, and expiry alerts.
-- **Local Multi-User Auth & Tenant Isolation**: Email/password authentication using `crypto.scrypt`, database-backed sessions in `HttpOnly` cookies, CSRF protection, account lockout, one-time invite onboarding, final-admin protection, and PostgreSQL `FORCE ROW LEVEL SECURITY` across tenant tables.
-- **Fail-Closed PHI & Prompt-Injection Scanner**: Scans full documents in overlapping windows (no silent 250k cutoff) before any storage write or local LLM call. Enforces `block`, `redact`, or `route_to_compliance` policies and fails closed (`HTTP 422`) if scan safety ceilings are exceeded.
-- **Durable PostgreSQL Background Worker**: Independent `worker.ts` process using `SELECT ... FOR UPDATE SKIP LOCKED`, lease heartbeats, expired-lease recovery, exponential retry backoff, and dead-letter handling.
-- **Hash-Chained Audit Ledger**: Append-only, tamper-evident audit chain verified server-side and enforced at the database layer via triggers.
-
----
+- **RFP Ingestion and Extraction**: Parses `.pdf`, `.docx`, `.xlsx`, `.csv`, `.txt`, and `.md` uploads (up to 25 MB) with magic-byte validation, OOXML ZIP-bomb guards, spreadsheet cell limits, multi-window requirement extraction, and explicit Coverage Reports.
+- **Knowledge Base and Hybrid Retrieval**: Versioned internal document library with SHA-256 chunk diffing (reusing embeddings for unchanged chunks), expiry tracking, and PostgreSQL hybrid retrieval combining English `tsvector` FTS and `pgvector(768)` cosine similarity via Reciprocal Rank Fusion (`k = 60`).
+- **Grounded Drafting and Verification**: Server-authoritative response drafting grounded strictly in retrieved KB chunks, explicit Gap Notices when evidence is missing or outdated, second-pass claim verification, and promotion of approved answers back into the Knowledge Base.
+- **Review, Approval, and Governance**: Draft versioning with optimistic concurrency (`lockVersion`), automatic approval invalidation on edit, comments, buyer clarification tracking, and dual sign-off enforcement for configurable high-risk categories (default: `pricing`, `legal`, `security`, `compliance`).
+- **Export Gate and Proposal Packaging**: Mechanical export gate (`HTTP 409 EXPORT_GATE_BLOCKED`) that loads authoritative database state and blocks export until every non-excluded mandatory requirement has an approved, verified, non-stale draft; exports formula-escaped `.xlsx` compliance matrices and Markdown proposal packages with SHA-256 manifests.
+- **Authentication and Multi-Tenant Security**: Self-hosted `scrypt` authentication with `HttpOnly` session cookies (SHA-256 hashed in `auth_sessions`), CSRF double-verification (`X-CSRF-Token` + `Origin`), hashed one-time invitations, 5 canonical RBAC roles, and PostgreSQL `FORCE ROW LEVEL SECURITY` via non-superuser `NOBYPASSRLS` role `meridian_app`.
+- **Privacy and PHI Protection**: Pre-storage, pre-AI windowed scanning (up to 5M chars; fails closed with `HTTP 422 PHI_SCAN_INCOMPLETE` if exceeded) for 7 PHI regex rules and 4 prompt-injection rules, enforcing per-org `block`, `redact`, or `route_to_compliance` policies; blocks Ollama cloud URLs and `:cloud` model tags by default.
+- **Background Processing and Auditability**: Separate Node.js worker (`worker.ts`) backed by PostgreSQL `jobs` (`FOR UPDATE SKIP LOCKED`, lease heartbeats, exponential backoff retries, expired-lease recovery, dead-lettering) and append-only `audit_logs` protected by DB trigger `trg_audit_logs_append_only` plus serialized SHA-256 hash chaining.
 
 ## Architecture
 
-```
-                      +-----------------------------------+
-                      |   Browser (React 19 + Tailwind)   |
-                      |  HttpOnly Cookie + X-CSRF-Token   |
-                      +-----------------+-----------------+
-                                        | HTTPS / HTTP (:3000)
-                                        v
-                      +-----------------------------------+
-                      |   Meridian API Server (server.ts) |
-                      |  Express + Local Auth + RBAC +    |
-                      |  Fail-Closed PHI Guard + Disk     |
-                      |  Upload Staging + Hybrid Search   |
-                      +---+-------------+-------------+---+
-                          |             |             |
-          SQL + RLS       |             | Shared Vol  | Local HTTP
-    (meridian_app role)   |             |             | (127.0.0.1 / host)
-                          v             v             v
-     +--------------------+--+  +-------+-------+  +--+----------------------+
-     | PostgreSQL 16 +       |  | Private Local |  | Local Ollama Runtime    |
-     | pgvector (768-dim)    |  | File Storage  |  | - qwen2.5:7b-instruct   |
-     | - FORCE RLS           |  | ./data/docs   |  | - nomic-embed-text      |
-     | - Append-Only Audits  |  | (UUID + SHA)  |  | (NO :cloud models)      |
-     | - Durable Job Queue   |  +-------+-------+  +--+----------------------+
-     +--------------------+--+          ^             ^
-                          ^             |             |
-                          | SKIP LOCKED |             |
-                      +---+-------------+-------------+---+
-                      | Background Worker (worker.ts)     |
-                      | Async RFP/KB Parse, PHI Scan,     |
-                      | Chunking, Embed, Lease Heartbeat  |
-                      +-----------------------------------+
+```mermaid
+flowchart LR
+  UI["React 19 SPA<br/>(Vite + Tailwind)"] -->|HttpOnly Cookie + X-CSRF-Token| API["Express API (server.ts)<br/>Auth · RBAC · PHI Scan · Export Gate"]
+  API -->|withTenantTransaction / RLS| PG[("PostgreSQL 16<br/>pgvector(768) + FTS<br/>FORCE RLS + jobs + audit_logs")]
+  Worker["Background Worker (worker.ts)<br/>SKIP LOCKED · Leases · Retries"] -->|Claim & Heartbeat| PG
+  API -->|UUID Files + SHA-256| FS[("Local Storage<br/>MERIDIAN_STORAGE_DIR<br/>.tmp/ · .staging/")]
+  Worker -->|Process Staged Uploads| FS
+  API -->|Bounded Concurrency| Ollama["Local Ollama<br/>qwen2.5:7b-instruct<br/>nomic-embed-text"]
+  Worker --> Ollama
 ```
 
----
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for sequence diagrams, runtime profiles, and optional enterprise adapters.
 
-## Tech Stack (100% Free & Open-Source Default)
+## Technology Stack
 
-| Layer | Default Implementation | Cost |
-| :--- | :--- | :--- |
-| Frontend | React 19, TypeScript, Tailwind CSS v4, Vite | Free (OSS) |
-| Backend API | Node.js 22, Express, Zod, Multer (disk staging), ExcelJS | Free (OSS) |
-| Background Worker | Standalone Node.js 22 worker + PostgreSQL `FOR UPDATE SKIP LOCKED` | Free (OSS) |
-| Database | PostgreSQL 16 + `pgvector` (`vector(768)`) + `FORCE ROW LEVEL SECURITY` | Free (OSS) |
-| Authentication | Local email/password (`crypto.scrypt`) + DB-backed `HttpOnly` sessions + CSRF | Free (OSS) |
-| AI / Embeddings | Local Ollama (`qwen2.5:7b-instruct` + `nomic-embed-text`) | Free (Local) |
-| Document Storage | Private local filesystem (`MERIDIAN_STORAGE_DIR`, org-scoped UUIDs + SHA-256) | Free (Local) |
-| Document Parsing | Local PDF (`unpdf`), DOCX (`mammoth`), TXT/MD parsers | Free (OSS) |
-
-> **Optional enterprise adapters**: Isolated adapters for Microsoft Entra ID, Azure OpenAI, Azure Blob Storage, Azure Document Intelligence, and SharePoint remain completely disabled by default and are never required.
-
----
-
-## Recommended Hardware for 10–20 Concurrent Users
-
-| Tier | CPU | RAM | GPU (Optional but Recommended) | Disk | Expected AI Latency |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Minimum (CPU-only) | 8 vCPU / 8 cores | 16 GB | None | 40 GB SSD | 15–45s per LLM extraction window |
-| Recommended (10–20 users) | 8–16 cores | 32 GB | 1x 8–12 GB VRAM GPU (e.g., RTX 3060/4060 Ti/4070 or Apple Silicon 24 GB+) | 100 GB NVMe | 2–8s per LLM extraction window |
-
-Non-AI API endpoints (authentication, browsing RFPs, drafting edits, approvals, KB hybrid search, audit queries, Excel exports) handle 20+ concurrent users effortlessly on 4 CPU / 4 GB RAM.
-
----
+- **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide icons
+- **Backend & Worker**: Node.js 22, Express 4, TypeScript (`tsx`), Zod, Multer, Drizzle ORM
+- **Document Parsing & Export**: `unpdf` (PDF), `mammoth` (DOCX), `exceljs` (XLSX/export)
+- **Database**: PostgreSQL 16 with `pgvector` (HNSW `vector(768)`), `pgcrypto`, and `FORCE ROW LEVEL SECURITY`
+- **Local AI**: Ollama (`qwen2.5:7b-instruct` for JSON extraction/drafting, `nomic-embed-text` for 768-dim embeddings)
+- **Packaging & CI**: Docker Compose (`deploy/app.dockerfile`), GitHub Actions (`.github/workflows/ci.yml`)
 
 ## Prerequisites
 
-- **Docker & Docker Compose v2** (recommended for production self-hosting) — OR **Node.js 22+**, **PostgreSQL 16 with `pgvector`**, and **Bun / npm** for manual development.
-- **Ollama** installed locally on the host machine (recommended for direct GPU/Metal/CUDA acceleration) or via the optional Docker `ollama-docker` profile.
+- **Docker Engine** and **Docker Compose v2**
+- **Ollama** installed locally ([ollama.com](https://ollama.com)) — or use the optional `ollama-docker` Compose profile
+- **Required local Ollama models**: `qwen2.5:7b-instruct` (~4.7 GB) and `nomic-embed-text` (~275 MB)
+- **Estimated hardware** *(not formally benchmarked under multi-user load)*:
+  - Minimum (single-user evaluation): 4 CPU cores, 16 GB RAM, 20 GB free disk
+  - Recommended (team usage): 8 CPU cores, 16–32 GB RAM, or an NVIDIA/Apple Silicon GPU (>= 8 GB VRAM)
 
----
+## Quick Start
 
-## Step 1: Install Ollama & Pull Local Models
+### 1. Copy the Docker Environment Template
 
-Install Ollama from [https://ollama.com/download](https://ollama.com/download) (free, open-source local runner — no account or API key required).
+**Linux / macOS:**
+```bash
+cp deploy/docker.env.example .env
+```
+
+**Windows PowerShell 5.1:**
+```powershell
+Copy-Item deploy\docker.env.example .env
+```
+
+Edit `.env` and replace `POSTGRES_ADMIN_PASSWORD` and `POSTGRES_APP_PASSWORD` with strong random values (e.g., `openssl rand -hex 24`). If port `5432` is already in use on your host, set `POSTGRES_HOST_PORT=5433`.
+
+### 2. Pull Local Ollama Models
 
 ```bash
-# Pull the recommended local structured extraction & drafting model (~4.7 GB)
 ollama pull qwen2.5:7b-instruct
-
-# Pull the 768-dimensional local embedding model (~274 MB)
 ollama pull nomic-embed-text
-
-# Verify both local models are installed
-ollama list
 ```
 
-> **Security Policy**: Meridian explicitly blocks `:cloud` Ollama model tags and hosted `ollama.com` cloud endpoints so document text never leaves your network.
-
-### Allowing Docker Containers to Reach Host Ollama
-
-- **macOS & Windows (Docker Desktop)**: `http://host.docker.internal:11434` works out of the box.
-- **Linux**: Bind Ollama to the Docker bridge or `0.0.0.0:11434` (firewalled to localhost/docker0 only) by setting `OLLAMA_HOST=0.0.0.0:11434` in the Ollama systemd unit, or use the containerized Ollama profile (`docker compose --profile ollama-docker up -d`).
-
----
-
-## Environment Configuration Matrix (Zero AI Studio Secrets Required)
-
-Meridian separates environment configuration cleanly by deployment target so you never need to enter fake database credentials or unnecessary Secrets in Google AI Studio:
-
-| Environment | Template File | Runtime Profile (`MERIDIAN_RUNTIME_PROFILE`) | Mandatory Variables | Persistence & Services |
-| :--- | :--- | :--- | :--- | :--- |
-| **Google AI Studio Preview** | `.env.example` *(0 uncommented keys)* | `aistudio_preview` (auto-detected when `DATABASE_URL` is unset) | **None (0 variables, 0 secrets)** — `NODE_ENV`, `PORT`, `APP_URL` are supplied automatically by the preview host | Web UI & status APIs only (`/api/health/live`, `/api/runtime/status`). Skips PostgreSQL and Ollama network probes. Persistence/auth routes return `HTTP 503`. **Zero silent in-memory persistence or bypassed auth.** |
-| **Local Docker Compose** | `deploy/docker.env.example` | `self_hosted_docker` | `POSTGRES_ADMIN_PASSWORD`, `POSTGRES_APP_PASSWORD` (Docker Compose wires `DATABASE_URL`, `OLLAMA_BASE_URL`, `/app/data/documents`) | Full persistent stack: PostgreSQL 16 + `pgvector(768)` + RLS, Local `scrypt` Auth, Local Ollama, Docker volume storage, and `worker.ts` container. 100% independent of Google AI Studio. |
-| **Production Self-Hosted** | `deploy/production.env.example` | `self_hosted_production` | `POSTGRES_ADMIN_PASSWORD`, `POSTGRES_APP_PASSWORD`, `DATABASE_URL` (`meridian_app`), `APP_URL` (HTTPS), `ALLOWED_ORIGINS`, `COOKIE_SECURE=true`, `MERIDIAN_REQUIRE_DATABASE=true` | Strictly fail-closed at startup: refuses to boot if PostgreSQL is unreachable or if `MERIDIAN_STORAGE_PROVIDER=memory` is selected. |
-
-> **Why root `.env.example` has zero uncommented `KEY=VALUE` lines**: Google AI Studio's workspace scanner prompts for every uncommented variable declared in root `.env.example`. Keeping all Docker/production templates under `deploy/` ensures AI Studio preview never asks for PostgreSQL, Ollama, storage, or worker variables.
-
----
-
-## Step 2: Quick Start with Docker Compose (Recommended)
+### 3. Build and Start the Stack
 
 ```bash
-# 1. Clone the repository
-git clone <your-repo-url> meridian-rfp-intelligence
-cd meridian-rfp-intelligence
-
-# 2. Create your local Docker environment file from the Docker template
-cp deploy/docker.env.example .env
-
-# 3. Generate strong random database passwords and update .env
-#    Replace CHANGE_ME_STRONG_ADMIN_PASSWORD and CHANGE_ME_STRONG_APP_PASSWORD:
-openssl rand -hex 24
-openssl rand -hex 24
-
-# 4. Build and start PostgreSQL 16 + pgvector, Meridian API, and Background Worker
 docker compose up -d --build
-
-# 5. Verify all containers and self-hosted services are healthy
-docker compose ps
-curl -s http://localhost:3000/api/health/ready
-curl -s http://localhost:3000/api/runtime/status
-curl -s http://localhost:3000/api/ai/status
 ```
 
-> **Verification Note**: Automated unit and API contract tests verify configuration validation, fail-closed guards, scrypt hashing, local filesystem storage confinement, and PHI scanning in CI/preview. End-to-end persistence, PostgreSQL RLS enforcement, Ollama inference, and background worker durability must be verified on your local Docker host using the commands above and `db/tests/verify_rls_and_immutability.sql`.
-
-### Optional: Run Ollama Inside Docker Instead of on the Host
-
+Verify readiness:
 ```bash
-# In .env, set: OLLAMA_BASE_URL=http://ollama:11434
-docker compose --profile ollama-docker up -d --build
-
-# Pull local models into the Ollama container volume
-docker compose exec ollama ollama pull qwen2.5:7b-instruct
-docker compose exec ollama ollama pull nomic-embed-text
+curl http://localhost:3000/api/health/ready
+curl http://localhost:3000/api/ai/status
 ```
 
----
+### 4. Bootstrap the Initial Administrator & Open Meridian
 
-## Step 3: Bootstrap the First Organization & Admin Account
-
-Self-signup is disabled by default for multi-tenant security. Create your first organization and `org_admin` account via the CLI bootstrap script:
-
-### With Docker Compose
+**Linux / macOS:**
 ```bash
-docker compose exec api node scripts/bootstrapAdmin.ts \
-  --org "Example Corp" \
-  --email "admin@example.local" \
-  --name "Platform Administrator" \
-  --password "ChangeThisStrongPass123!"
+docker compose exec \
+  -e MERIDIAN_ADMIN_EMAIL=admin@example.com \
+  -e MERIDIAN_ADMIN_PASSWORD='ChangeMe!StrongPass2026' \
+  -e MERIDIAN_ADMIN_NAME='Workspace Admin' \
+  -e MERIDIAN_ORG_NAME='Acme Proposals' \
+  api npm run bootstrap:admin
 ```
 
-### With Manual Local Setup
-```bash
-npm run bootstrap:admin -- \
-  --org "Example Corp" \
-  --email "admin@example.local" \
-  --name "Platform Administrator" \
-  --password "ChangeThisStrongPass123!"
-```
+Open `http://localhost:3000` and sign in. See [docs/INSTALLATION.md](docs/INSTALLATION.md) for Windows PowerShell syntax, the `ollama-docker` profile, and manual Node.js setup.
 
-Open **http://localhost:3000** in your browser and sign in with the bootstrapped email and password.
+## First-Time Setup
 
----
+1. **Create Organization & Admin**: Run `npm run bootstrap:admin` (recommended) to create the organization and first `org_admin` account (passwords require >= 12 chars with uppercase, lowercase, digit, and symbol). For local-only evaluation when zero users exist and `MERIDIAN_ALLOW_WEB_BOOTSTRAP=true`, the browser setup form is also available.
+2. **Configure Policies**: In **Team & Governance**, review the organization's `phiPolicy` (`redact`, `block`, or `route_to_compliance`), retention period, and `dualSignOffCategories`.
+3. **Invite Teammates**: An `org_admin` generates a one-time invitation token for a colleague with one of 5 canonical roles: `org_admin`, `proposal_manager`, `sme_contributor`, `reviewer`, or `auditor`. Only the SHA-256 hash is stored in PostgreSQL; share the plaintext token securely out-of-band.
+4. **Accept Invitation**: The invited user selects **Accept Invitation** on the sign-in screen, enters the one-time token and password (`POST /api/auth/register-invite`), and joins the workspace immediately.
 
-## Step 4: Onboarding Additional Team Members (Invite-Only)
+## Security and Privacy
 
-1. Sign in as an `org_admin`.
-2. Navigate to **Team & Access** in the left sidebar.
-3. Enter the teammate's work email, assign a role (`org_admin`, `proposal_manager`, `sme_contributor`, `reviewer`, `auditor`, or `viewer`), enter their department, and click **Create Invite**.
-4. Copy the generated **one-time invite token** (shown once; stored only as a SHA-256 hash in PostgreSQL) and deliver it privately to your teammate.
-5. Your teammate opens **http://localhost:3000**, selects the **Accept Invite** tab, enters their display name, a strong password (min 12 chars, upper/lower/number/symbol), and the invite token.
+Meridian implements defense-in-depth controls across authentication (`scrypt`, hashed `HttpOnly` sessions, CSRF validation), multi-tenant isolation (Express RBAC + PostgreSQL `FORCE ROW LEVEL SECURITY` via `meridian_app`), private UUID local storage with symlink/traversal rejection and SHA-256 verification, pre-storage fail-closed PHI/injection screening, formula-safe spreadsheet exports, and append-only hash-chained `audit_logs`.
 
----
+- **Compliance Disclaimer**: Meridian provides technical risk-reduction controls; it is **not** a HIPAA, SOC 2, or ISO 27001 certification. Compliance depends on your hosting environment, access policies, encryption, backups, and operational governance.
+- **PHI Detection Disclaimer**: Built-in PHI and prompt-injection screening relies on regular-expression rules. Unstructured clinical notes, scanned images without OCR, or non-standard identifier formats can evade regex detection.
 
-## Manual Local Development Setup (Without Docker)
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and [docs/SECURITY.md](docs/SECURITY.md) for full threat-boundary details.
 
-```bash
-# 1. Install dependencies
-npm install
+## Testing and Verification
 
-# 2. Ensure PostgreSQL 16 with pgvector is running locally, then configure .env
-cp deploy/docker.env.example .env
+| Check | Command | Current Verification Status |
+|---|---|---|
+| Automated unit, API & security suite (25 tests) | `npm test` | **Automated-test verified** (uses `NODE_ENV=test` doubles, real temp FS, and mock Ollama HTTP server) |
+| TypeScript typecheck & Vite build | `npm run lint` / `npm run build` | **Build verified** |
+| PostgreSQL 16 RLS & audit immutability SQL test | `psql "$DATABASE_ADMIN_URL" -v ON_ERROR_STOP=1 -f db/tests/verify_rls_and_immutability.sql` | **CI-wired** (`.github/workflows/ci.yml`); requires live PostgreSQL 16 + `pgvector` |
+| Live Docker Compose + Ollama end-to-end & worker recovery | `docker compose up -d --build` + `/api/health/ready` + `/api/ai/status` | **Requires verification on target Docker + Ollama host** |
+| Multi-user load harnesses | `npm run loadtest:local` or `k6 run tests/load/k6_meridian.js` | **Implemented / Not yet benchmarked** |
 
-# 3. Run SQL migrations (001, 002, 003) and configure meridian_app role
-npm run db:migrate:sql
+See [docs/TESTING.md](docs/TESTING.md) for exact test coverage and live verification procedures.
 
-# 4. Bootstrap your first admin account
-npm run bootstrap:admin -- \
-  --org "Example Corp" \
-  --email "admin@example.local" \
-  --name "Admin User" \
-  --password "ChangeThisStrongPass123!"
+## Documentation
 
-# 5. Terminal 1 — Start API + Vite Dev Server on http://localhost:3000
-npm run dev
+- [Architecture](docs/ARCHITECTURE.md) — system topology, ingestion sequence, runtime profiles, and ADRs
+- [Installation](docs/INSTALLATION.md) — Docker Compose, Ollama, manual Node.js setup, and onboarding
+- [Configuration](docs/CONFIGURATION.md) — validated environment variables, exact defaults, and optional adapters
+- [Database](docs/DATABASE.md) — PostgreSQL 16 migrations (`001`–`003`), `meridian_app` role, `FORCE RLS`, and SQL tests
+- [Security](docs/SECURITY.md) — RBAC matrix, auth/CSRF, PHI scanner rules, audit boundary, and limitations
+- [Testing](docs/TESTING.md) — test suites, live integration steps, CI pipeline, and load-test harnesses
+- [Deployment](docs/DEPLOYMENT.md) — HTTPS reverse proxy (Caddy/Nginx), backups, restore, and upgrades
+- [Troubleshooting](docs/TROUBLESHOOTING.md) — PowerShell 5.1, port conflicts, Ollama networking, CSRF, and timeouts
+- [Security Policy](SECURITY.md) & [Contributing Guide](CONTRIBUTING.md)
 
-# 6. Terminal 2 — Start Durable Background Worker
-npm run worker:dev
-```
+## Limitations
 
----
+- **In-memory brute-force lockout**: The 5-attempt / 15-minute login lockout counter (`LocalAuthService.failedLogins`) is stored in Node.js process memory; restarting the API resets counters and multi-replica deployments do not share lockouts.
+- **No built-in OCR**: The default local PDF parser (`unpdf`) requires a selectable text layer and rejects image-only scans (`SCANNED_PDF_NO_TEXT`); pre-process scans with OCR or configure optional Azure Document Intelligence.
+- **Regex-based PHI & injection screening**: Pattern matching reduces risk but cannot guarantee 100% recall on unstructured text.
+- **Application-layer audit hashing**: PostgreSQL enforces append-only immutability via trigger `trg_audit_logs_append_only`, while SHA-256 hash chaining is computed/verified in Node.js without external HSM/KMS signing or WORM replication.
+- **No published multi-user benchmarks**: Concurrency and inference latency depend on local CPU/GPU hardware and have not yet been formally benchmarked in a live multi-user environment.
+- **Optional enterprise adapters**: Entra ID, Azure OpenAI, Azure Blob Storage, Azure Document Intelligence, and SharePoint Graph sync are disabled by default and require independent validation if enabled.
 
-## Windows Setup (PowerShell & WSL2)
+## Contributing and License
 
-- **Recommended**: Install **Docker Desktop for Windows** with the **WSL 2 backend**, plus **Ollama for Windows**.
-- Open PowerShell in the project folder:
-  ```powershell
-  Copy-Item deploy\docker.env.example .env
-  notepad .env   # Set POSTGRES_ADMIN_PASSWORD and POSTGRES_APP_PASSWORD
-  ollama pull qwen2.5:7b-instruct
-  ollama pull nomic-embed-text
-  docker compose up -d --build
-  docker compose exec api node scripts/bootstrapAdmin.ts --org "Example Corp" --email "admin@example.local" --name "Admin" --password "ChangeThisStrongPass123!"
-  ```
-- Access the application at `http://localhost:3000`.
-- **Note for Windows PowerShell 5.1**: Run commands on separate lines (PowerShell 5.1 does not support `&&`). If port `5432` is already in use locally, set `POSTGRES_HOST_PORT=5433` in `.env` before running `docker compose up -d`.
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, coding conventions, and PR checks.
 
----
-
-## Environment Variables Reference
-
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `PORT` | `3000` | HTTP port for the Express + frontend server |
-| `APP_URL` | `http://localhost:3000` | Canonical public URL |
-| `ALLOWED_ORIGINS` | `http://localhost:3000` | Comma-separated CORS / CSRF Origin allow-list |
-| `DATABASE_URL` | *(empty in dev)* | PostgreSQL connection string (`meridian_app` NOBYPASSRLS role in production) |
-| `MERIDIAN_REQUIRE_DATABASE` | `false` (`true` in Docker) | Fail fast on startup if PostgreSQL is unreachable |
-| `MERIDIAN_AUTH_PROVIDER` | `local` | Local email/password auth (`local` default; optional `entra_id`) |
-| `SESSION_TTL_HOURS` | `24` | Session lifetime in hours |
-| `COOKIE_SAMESITE` | `lax` | Session cookie SameSite attribute (`lax`, `strict`, `none`) |
-| `COOKIE_SECURE` | `auto` | Cookie Secure flag (`auto`, `true`, `false`) |
-| `MERIDIAN_ALLOW_WEB_BOOTSTRAP` | `false` | Keep `false` in production; use CLI `bootstrap:admin` |
-| `MERIDIAN_AI_PROVIDER` | `ollama` | Local Ollama provider (`ollama` default; optional `azure_openai`) |
-| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Local/private Ollama URL (cloud URLs rejected) |
-| `OLLAMA_CHAT_MODEL` | `qwen2.5:7b-instruct` | Local chat/extraction model (`:cloud` tags rejected) |
-| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Local embedding model (768 dimensions) |
-| `MERIDIAN_AI_MAX_CONCURRENCY` | `2` | Bounded concurrent requests sent to Ollama |
-| `MERIDIAN_EMBEDDING_DIMENSIONS` | `768` | Vector column dimension matching `nomic-embed-text` |
-| `MERIDIAN_STORAGE_PROVIDER` | `local_fs` | Local private filesystem (`local_fs` default; optional `azure_blob`) |
-| `MERIDIAN_STORAGE_DIR` | `./data/documents` | Private storage root (must never be inside `public/` or `dist/`) |
-| `MERIDIAN_MAX_SCAN_CHARS` | `5000000` | Fail-closed PHI scanner ceiling (HTTP 422 if exceeded) |
-| `MERIDIAN_WORKER_CONCURRENCY` | `2` | Max concurrent background jobs claimed by `worker.ts` |
-
----
-
-## Database Migrations & PostgreSQL RLS Verification
-
-Three ordered SQL migrations live in `db/migrations/`:
-1. `001_initial_schema.sql` — Core multi-tenant tables, `pgvector` extension, and HNSW indexes.
-2. `002_rls_and_enterprise_hardening.sql` — `meridian_app` `NOBYPASSRLS` role, `FORCE ROW LEVEL SECURITY` policies on all tenant tables, append-only `audit_logs` triggers, and `lock_version` concurrency columns.
-3. `003_self_hosted_auth_jobs_and_768_embeddings.sql` — Local `users` & `auth_sessions` tables, `kb_chunks.embedding` resized to `vector(768)` for `nomic-embed-text`, durable `background_jobs` leasing/retry/dead-letter columns, and RLS policies on `background_jobs`.
-
-Verify tenant isolation and audit immutability directly against PostgreSQL:
-```bash
-psql "$POSTGRES_ADMIN_URL" -v ON_ERROR_STOP=1 -f db/tests/verify_rls_and_immutability.sql
-```
-
----
-
-## Automated Testing
-
-```bash
-# TypeScript typecheck
-npm run lint
-
-# Full unit, security, RBAC, PHI scanner, local auth, local storage, Ollama mock & worker tests
-npm test
-
-# Production frontend bundle
-npm run build
-```
-
----
-
-## Load Testing (10 & 20 Concurrent Users)
-
-### Built-in Local Node.js Concurrency Benchmark (Zero Extra Tools Required)
-```bash
-# Start server first (`npm run dev` or `docker compose up -d`)
-npm run loadtest:local
-```
-
-### k6 Load Test Script (Optional, if `k6` is installed)
-```bash
-# 10 concurrent virtual users
-k6 run -e BASE_URL=http://localhost:3000 -e VUS=10 -e DURATION=30s tests/load/k6_meridian.js
-
-# 20 concurrent virtual users
-k6 run -e BASE_URL=http://localhost:3000 -e VUS=20 -e DURATION=30s tests/load/k6_meridian.js
-```
-
----
-
-## Backup & Restore
-
-```bash
-# Backup PostgreSQL database
-docker compose exec -T postgres pg_dump -U meridian_admin -Fc meridian_rfp > meridian_backup_$(date +%F).dump
-
-# Backup private document storage volume
-docker run --rm -v meridian-rfp-intelligence_meridian_documents:/data -v "$PWD":/backup alpine \
-  tar czf /backup/meridian_documents_$(date +%F).tar.gz -C /data .
-
-# Restore PostgreSQL database
-docker compose exec -T postgres pg_restore -U meridian_admin -d meridian_rfp --clean --if-exists < meridian_backup_YYYY-MM-DD.dump
-```
-
----
-
-## Security Architecture & Honest Limitations
-
-See [SECURITY.md](./SECURITY.md) for full details. Key points:
-- **Not Certified Compliant**: Self-hosting Meridian does **not** automatically make your deployment HIPAA, HITRUST, or SOC 2 compliant. Organizational controls (signed BAAs where applicable, TLS termination via reverse proxy like Caddy/Nginx, encrypted disk volumes, access reviews, SIEM logging, and backup testing) remain the operator's responsibility.
-- **Regex/Heuristic PHI Detection**: The fail-closed PHI scanner catches common structured patterns (SSN, MRN, DOB, phone, email, ICD/patient labels) and fails closed on oversized documents, but deterministic regex scanning cannot guarantee 100% recall on arbitrary unstructured clinical prose. Do not upload real patient PHI into unhardened environments.
-- **Reverse Proxy for HTTPS**: For multi-machine LAN or internet access, place Meridian behind a TLS-terminating reverse proxy (e.g., Caddy or Nginx with Let's Encrypt or internal PKI) and set `APP_URL=https://...`, `ALLOWED_ORIGINS=https://...`, and `COOKIE_SECURE=true`.
-
----
-
-## Troubleshooting
-
-- **Port `5432` already allocated on startup**: Another local PostgreSQL instance is using host port `5432`. Set `POSTGRES_HOST_PORT=5433` in `.env` and re-run `docker compose up -d` (containers communicate internally over Docker's network on `postgres:5432`).
-- **Ollama shows "Offline" in Settings**: Verify Ollama is running (`ollama list`). In Docker on Linux, ensure `OLLAMA_BASE_URL` reaches the host bridge or start with `--profile ollama-docker`.
-- **`HTTP 403 CSRF_TOKEN_INVALID`**: Ensure `ALLOWED_ORIGINS` includes the exact scheme + host + port you are browsing from (e.g., `http://localhost:3000`).
-- **Database fails on startup**: Confirm `POSTGRES_ADMIN_PASSWORD` and `POSTGRES_APP_PASSWORD` are set in `.env` and match the initialized Postgres volume. If changing passwords on an existing volume, update the `meridian_app` role password via `ALTER ROLE meridian_app WITH PASSWORD '...'`.
-
----
-
-## License
-
-[MIT License](./LICENSE).
+Licensed under the [MIT License](LICENSE).

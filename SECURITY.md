@@ -1,62 +1,56 @@
-# Security Architecture & Disclosure Policy
+# Security Policy — Meridian RFP Intelligence
 
-Meridian RFP Intelligence is designed as a **defense-in-depth, self-hosted** multi-tenant workspace. This document describes the implemented security controls, their boundaries, and honest operational limitations.
+This document summarizes Meridian's security architecture, boundaries, and vulnerability reporting process. For the full RBAC matrix, PHI/prompt-injection rule inventory, and implementation details, see [docs/SECURITY.md](docs/SECURITY.md).
 
----
+## Supported Deployment Architecture
 
-## 1. Authentication & Session Security
+Meridian RFP Intelligence is designed for **self-hosted deployments** running behind an organization-controlled TLS reverse proxy (such as Caddy or Nginx) with:
 
-- **Password Hashing**: Local user passwords are hashed with Node.js native `crypto.scrypt` (`N=16384, r=8, p=1`, 64-byte derived key, 16-byte random salt per user) and verified with `crypto.timingSafeEqual`.
-- **Password Policy**: Minimum 12 characters with uppercase, lowercase, numeric, and special character requirements.
-- **Brute-Force Lockout**: 5 consecutive failed sign-in attempts lock the account for 15 minutes (persisted in PostgreSQL `users.failed_login_attempts` / `users.locked_until`).
-- **Session Storage**: Opaque 256-bit session tokens are generated with `crypto.randomBytes(32)` and stored **only as SHA-256 hashes** in `auth_sessions`. Raw tokens are never persisted in the database or browser `localStorage`/`sessionStorage`.
-- **Cookies & CSRF**: Sessions are delivered via `HttpOnly`, `SameSite=Lax` (configurable) cookies (`meridian_session`). Every state-changing request (`POST`, `PATCH`, `PUT`, `DELETE`) authenticated by a session cookie requires a matching `X-CSRF-Token` header verified with timing-safe comparison plus `Origin`/`Referer` allow-list enforcement.
-- **Invite-Only Onboarding**: Public self-registration is disabled. New accounts require a one-time invite token created by an `org_admin` (stored as a SHA-256 hash with expiry and single-use consumption).
-- **Final-Admin Protection**: The server prevents demoting or deleting the last active `org_admin` of an organization (`HTTP 409 CANNOT_REMOVE_LAST_ADMIN`).
+- **PostgreSQL 16 + `pgvector(768)`** enforcing `FORCE ROW LEVEL SECURITY` across all 17 tenant-scoped tables under the non-superuser `NOBYPASSRLS` role `meridian_app`.
+- **Self-hosted local authentication (`MERIDIAN_AUTH_PROVIDER=local`)**:
+  - Passwords hashed with Node.js `crypto.scrypt` (`N=16384, r=8, p=1`, 64-byte key, 16-byte random salt) and verified in constant time (`crypto.timingSafeEqual`).
+  - Password policy enforces 12–128 characters with uppercase, lowercase, numeric, and symbol characters.
+  - Opaque `HttpOnly` session cookies (`meridian_session`) stored strictly as SHA-256 hashes in PostgreSQL `auth_sessions.token_hash`.
+  - CSRF protection on cookie-authenticated mutations validating both `Origin` and constant-time `X-CSRF-Token` against `auth_sessions.csrf_token`.
+  - Per-email brute-force lockout (5 failed attempts -> 15-minute `HTTP 429` cooldown). **Note**: lockout counters are tracked in Node.js process memory (`LocalAuthService.failedLogins`), not in PostgreSQL, so API restarts reset active lockouts.
+- **Fail-closed PHI & prompt-injection screening (`src/server/securityScanner.ts`)**:
+  - Scans 100% of extracted text in overlapping 100,000-character windows (512-char overlap) up to `MERIDIAN_MAX_SCAN_CHARS` (default 5,000,000 chars); aborts with `HTTP 422 PHI_SCAN_INCOMPLETE` if exceeded.
+  - Evaluates 7 PHI regex rules and 4 prompt-injection regex rules **before** writing to private storage or invoking any AI provider.
+  - Enforces per-organization `phiPolicy` (`block`, `redact`, or `route_to_compliance`).
+  - *Disclaimer*: Regex screening is a risk-reduction safeguard, not a HIPAA, SOC 2, or ISO 27001 certification.
+- **Local-only AI enforcement (`MERIDIAN_AI_PROVIDER=ollama`)**:
+  - Rejects `ollama.com` / `ollama.ai` base URLs and `:cloud` / `-cloud` model tags at startup and per-request model resolution.
+  - *Boundary note*: Enforce host/container egress firewalling if air-gapped network guarantees are required.
+- **Private local filesystem storage (`MERIDIAN_STORAGE_PROVIDER=local_fs`)**:
+  - Rejects `MERIDIAN_STORAGE_DIR` paths inside `public/`.
+  - Writes tenant documents under `${MERIDIAN_STORAGE_DIR}/tenants/<orgId>/objects/<uuid>.bin` (+ `.meta.json`) via atomic temp-file rename (`0o600`), verifies SHA-256 checksums on write and read, and rejects path traversal (`..`) and symlinks (`lstat`/`realpath`).
+  - Multipart upload scratch files (`.tmp/`) and async worker staged files (`.staging/`) are removed after processing.
+- **Tamper-evident append-only audit logging (`audit_logs`)**:
+  - PostgreSQL trigger `trg_audit_logs_append_only` (`enforce_append_only_audit_logs()`) blocks `UPDATE` and `DELETE` on `audit_logs`; `meridian_lock_org_audit_chain(p_org_id)` serializes per-organization appends via advisory locks.
+  - Node.js (`ServerAuditLedger`) computes and verifies canonical SHA-256 `prev_hash`/`entry_hash` links. For high-assurance environments, also ship audit events to an external WORM/SIEM sink.
+- **Export governance**:
+  - Mechanical export gate loads authoritative server state and blocks (`HTTP 409 EXPORT_GATE_BLOCKED`) if any non-excluded mandatory requirement lacks an approved, verified, non-stale draft (with 2 distinct approvers for dual-sign-off categories).
+  - Spreadsheet exports escape leading `=`, `+`, `-`, `@`, tab, and carriage-return characters to defend against CSV/Excel formula injection.
 
----
+## Reporting a Vulnerability
 
-## 2. Multi-Tenant Isolation & PostgreSQL RLS
+Please **do not** report security vulnerabilities through public GitHub issues.
 
-- **Non-Superuser Runtime Role**: In Docker and production deployments, the API and background worker connect as `meridian_app` (`NOSUPERUSER NOBYPASSRLS`), never as a database superuser.
-- **Row-Level Security**: Tenant tables enforce `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` keyed to transaction-scoped `SET LOCAL app.current_org_id = ...` set inside `withTenantTransaction()`.
-- **Append-Only Audit Logs**: `audit_logs` rows are chained via SHA-256 (`prev_hash` -> `entry_hash`) and protected by PostgreSQL triggers (`trg_audit_logs_no_update`, `trg_audit_logs_no_delete`) that reject modification or deletion.
-- **Server-Authoritative Workflows**: Hybrid KB search, export gate checks, approval transitions, and draft optimistic concurrency (`lock_version`) are enforced server-side against authoritative database state; forged client payloads are rejected with strict Zod schemas.
+1. Use GitHub Private Vulnerability Reporting (Security Advisories) for this repository, or contact the repository maintainers privately.
+2. Include:
+   - Affected component, file path, or API endpoint
+   - Steps to reproduce (or proof-of-concept request)
+   - Expected vs. observed behavior and potential impact
+3. Do **not** include real patient data, production credentials, or proprietary RFP documents in vulnerability reports.
 
----
+Maintainers will acknowledge reports promptly and coordinate remediation and disclosure once a fix is verified.
 
-## 3. Private Document Storage & Upload Safety
+## Security Hardening Checklist for Self-Hosted Operators
 
-- **Disk-Backed Upload Staging**: Multipart uploads stream to a private staging directory (`${MERIDIAN_STORAGE_DIR}/.tmp`) rather than unbounded RAM buffers, and temporary files are removed in `finally` blocks.
-- **Path & Symlink Confinement**: `LocalFilesystemStorageAdapter` refuses any storage root inside `public/` or `dist/`, stores files under org-scoped UUID paths, rejects path traversal (`../`) and symlink escapes via `realpath`, and verifies SHA-256 integrity on read.
-- **Spreadsheet Formula Neutralization**: Excel `.xlsx` exports neutralize cells beginning with `=`, `+`, `-`, `@`, `\t`, or `\r` to prevent spreadsheet formula injection.
-
----
-
-## 4. Fail-Closed PHI & Prompt-Injection Guard
-
-- Every uploaded RFP or Knowledge Base document is scanned **before** storage writes and **before** any AI model call.
-- Scanning covers the full document using overlapping windows (no silent 250,000-character cutoff). If a document exceeds `MERIDIAN_MAX_SCAN_CHARS` (default 5,000,000 chars) or cannot be scanned completely, ingestion **fails closed with `HTTP 422 PHI_SCAN_INCOMPLETE`** — writing nothing to storage and invoking zero AI calls.
-- Organization policies enforce `block`, `redact`, or `route_to_compliance`.
-
----
-
-## 5. Local AI Privacy Boundary
-
-- Default AI inference uses local **Ollama** (`qwen2.5:7b-instruct` + `nomic-embed-text`).
-- The server explicitly rejects `:cloud` Ollama model tags and hosted `ollama.com` URLs so RFP and Knowledge Base content cannot be accidentally routed to third-party cloud APIs.
-
----
-
-## 6. Honest Operational & Compliance Limitations
-
-1. **Not Certified Compliant**: Deploying this open-source software does **not** confer HIPAA, HITRUST CSF, or SOC 2 Type II compliance. Operators must supply infrastructure and governance controls (TLS reverse proxy, full-disk encryption, backup/DR testing, endpoint hardening, incident response, and legal agreements).
-2. **Heuristic PHI Scanner Boundaries**: Regex/pattern-based scanning provides strong guardrails against structured identifiers (SSN, MRN, DOB, phone, email), but cannot guarantee 100% detection of unstructured patient narratives. Do not ingest live PHI without appropriate institutional approval and hardening.
-3. **Transport Encryption**: The container listens on plain HTTP (`:3000`) by design so operators can terminate TLS with their preferred reverse proxy (Caddy, Nginx, Traefik) and enforce `COOKIE_SECURE=true`.
-4. **Dependency Hygiene**: Run `bun audit` or `npm audit` regularly and apply security patches before exposing the service on a corporate network.
-
----
-
-## 7. Reporting a Vulnerability
-
-Please report suspected security issues privately to the repository maintainers with reproduction steps, affected endpoint/file, and impact assessment rather than opening a public issue.
+- [ ] Deploy behind HTTPS/TLS (Caddy or Nginx) with `NODE_ENV=production`, `MERIDIAN_RUNTIME_PROFILE=production`, `MERIDIAN_COOKIE_SECURE=true`, `TRUST_PROXY=1`, and explicit `ALLOWED_ORIGINS`.
+- [ ] Keep `MERIDIAN_ALLOW_WEB_BOOTSTRAP=false` in production and provision the initial administrator via `npm run bootstrap:admin`.
+- [ ] Use distinct strong passwords for `POSTGRES_ADMIN_PASSWORD` and `POSTGRES_APP_PASSWORD`; ensure `DATABASE_URL` uses only `meridian_app` (`NOBYPASSRLS`).
+- [ ] Do not expose PostgreSQL port `5432` or Ollama port `11434` to untrusted networks.
+- [ ] Run `db/tests/verify_rls_and_immutability.sql` after applying schema updates or role changes.
+- [ ] Keep Node.js 22, PostgreSQL 16, Ollama, and npm dependencies updated (`npm audit --omit=dev --audit-level=high`).
+- [ ] Back up both PostgreSQL (`meridian_pgdata`) and `MERIDIAN_STORAGE_DIR` (`meridian_storage`) regularly, and test restores.

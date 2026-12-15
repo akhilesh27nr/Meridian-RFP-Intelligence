@@ -1,5 +1,7 @@
 # Meridian RFP Intelligence — Data Flow, RBAC Matrix & Technical Controls
 
+> **Historical Pre-Self-Hosted Snapshot**: This matrix predates Migration 003 (local `scrypt` authentication, local Ollama `vector(768)` embeddings, and exact trigger name `trg_audit_logs_append_only`). Refer to [docs/SECURITY.md](../SECURITY.md) and [docs/DATABASE.md](../DATABASE.md) as the current authoritative reference.
+>
 > **Attestation Boundary**: This document describes the technical security and privacy controls implemented in Meridian RFP Intelligence so that an organization's security, legal, and compliance teams can evaluate and attest to them within their deployment environment. Software controls alone do not constitute HIPAA, HITRUST, or SOC 2 certification.
 
 ## 1. System Data Flow (Pre-Storage & Pre-Model PHI Screening)
